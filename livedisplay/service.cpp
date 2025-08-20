@@ -1,64 +1,60 @@
 /*
- * Copyright (C) 2019-2020 The LineageOS Project
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * SPDX-FileCopyrightText: 2019-2025 The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
  */
 
-#define LOG_TAG "vendor.lineage.livedisplay@2.1-service.xiaomi_sm6150"
+#define LOG_TAG "vendor.lineage.livedisplay-service.xiaomi_sm6150"
 
 #include <android-base/logging.h>
+#include <android/binder_manager.h>
+#include <android/binder_process.h>
 #include <binder/ProcessState.h>
-#include <hidl/HidlTransportSupport.h>
 #include <livedisplay/sdm/PictureAdjustment.h>
+
 
 #include "AntiFlicker.h"
 #include "SunlightEnhancement.h"
 
-using ::vendor::lineage::livedisplay::V2_0::sdm::PictureAdjustment;
-using ::vendor::lineage::livedisplay::V2_0::sdm::SDMController;
-using ::vendor::lineage::livedisplay::V2_1::IAntiFlicker;
-using ::vendor::lineage::livedisplay::V2_1::ISunlightEnhancement;
-using ::vendor::lineage::livedisplay::V2_1::implementation::AntiFlicker;
-using ::vendor::lineage::livedisplay::V2_1::implementation::SunlightEnhancement;
+using ::aidl::vendor::lineage::livedisplay::AntiFlicker;
+using ::aidl::vendor::lineage::livedisplay::SunlightEnhancement;
+using ::aidl::vendor::lineage::livedisplay::sdm::PictureAdjustment;
+using ::aidl::vendor::lineage::livedisplay::sdm::SDMController;
 
 int main() {
-    std::shared_ptr<SDMController> controller = std::make_shared<SDMController>();
-    android::sp<PictureAdjustment> pictureAdjustment = new PictureAdjustment(controller);
+    ABinderProcess_setThreadPoolMaxThreadCount(1);
 
-    android::hardware::configureRpcThreadpool(1, true /*callerWillJoin*/);
+    std::shared_ptr<SDMController> sdmController = std::make_shared<SDMController>();
+    std::shared_ptr<PictureAdjustment> pictureAdjustment = ndk::SharedRefBase::make<PictureAdjustment>(sdmController);
+    std::shared_ptr<SunlightEnhancement> sunlightEnhancement = ndk::SharedRefBase::make<SunlightEnhancement>();
+#ifdef SUPPORT_ANTI_FLICKER
+    std::shared_ptr<AntiFlicker> antiFlicker = ndk::SharedRefBase::make<AntiFlicker>();
+#endif
+
+    const std::string sunlightServiceName = std::string(SunlightEnhancement::descriptor) + "/default";
+    binder_status_t status = AServiceManager_addService(sunlightEnhancement->asBinder().get(), sunlightServiceName.c_str());
+    if (status != STATUS_OK) {
+        LOG(ERROR) << "Cannot register SunlightEnhancement AIDL service.";
+        return 1;
+    }
+
+    // Register PictureAdjustment
+    const std::string paServiceName = std::string(PictureAdjustment::descriptor) + "/default";
+    status = AServiceManager_addService(pictureAdjustment->asBinder().get(), paServiceName.c_str());
+    if (status != STATUS_OK) {
+        LOG(ERROR) << "Cannot register PictureAdjustment AIDL service.";
+        return 1;
+    }
 
 #ifdef SUPPORT_ANTI_FLICKER
-    android::sp<IAntiFlicker> antiFlicker = new AntiFlicker();
-    if (antiFlicker->registerAsService() != android::OK) {
-        LOG(ERROR) << "Cannot register anti flicker HAL service.";
+    const std::string antiFlickerServiceName = std::string(AntiFlicker::descriptor) + "/default";
+    status = AServiceManager_addService(antiFlicker->asBinder().get(), antiFlickerServiceName.c_str());
+    if (status != STATUS_OK) {
+        LOG(ERROR) << "Cannot register AntiFlicker AIDL service.";
         return 1;
     }
 #endif
-    if (pictureAdjustment->registerAsService() != android::OK) {
-        LOG(ERROR) << "Cannot register picture adjustment HAL service.";
-        return 1;
-    }
-#ifdef SUPPORT_SUNLIGHT_ENHANCEMENT
-    android::sp<ISunlightEnhancement> sunlightEnhancement = new SunlightEnhancement();
-    if (sunlightEnhancement->registerAsService() != android::OK) {
-        LOG(ERROR) << "Cannot register sunlight enhancement HAL service.";
-        return 1;
-    }
-#endif
-    LOG(INFO) << "LiveDisplay HAL service is ready.";
-
-    android::hardware::joinRpcThreadpool();
-
-    LOG(ERROR) << "LiveDisplay HAL service failed to join thread pool.";
+    LOG(INFO) << "LiveDisplay AIDL service is ready.";
+    ABinderProcess_joinThreadPool();
+    LOG(ERROR) << "LiveDisplay AIDL service failed to join thread pool.";
     return 1;
 }
